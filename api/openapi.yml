@@ -1,0 +1,456 @@
+# API documenation for Sentinel. a lightweight observability prototype for Linux hosts.
+# Provides ingestion of L4/L7 telemetry, dashboard state aggregation, and incident tracking.
+
+openapi: 3.0.3
+info:
+  title: Sentinel Telemetry & Observability API
+  description: |
+    API specification for Sentinel.
+  version: 0.1.0
+
+servers:
+  - url: http://localhost:8000
+    description: Local development server, Sentinel is inteded to run in the same container/enviroment than the service.
+
+paths:
+  /api/v1/health:
+    get:
+      summary: Server Health Check
+      description: Makes sures that everything is up and running. Returns operational status and database connectivity of the central server.
+      tags:
+        - System
+      responses:
+        '200':
+          description: Server is online and healthy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+
+  /api/v1/telemetry:
+    post:
+      summary: Ingest Telemetry
+      description: Receives periodic L4 (TCP states) and L7 (HTTP checks) telemetry from a Sentinel agent.
+      tags:
+        - Telemetry
+      security:
+        - SentinelTokenAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryPayload'
+      responses:
+        '201':
+          description: Telemetry successfully validated and stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestResponse'
+        '401':
+          description: Missing or invalid authentication token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Malformed payload schema.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationErrorResponse'
+
+  /api/v1/dashboard/summary:
+    get:
+      summary: Dashboard Status Summary
+      description: Aggregated real-time metrics and system health indicators for dashboard polling.
+      tags:
+        - Dashboard
+      responses:
+        '200':
+          description: Consolidated system status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSummary'
+
+  /api/v1/metrics/history:
+    get:
+      summary: Historical Time Series
+      description: Returns time-series telemetry data points for charting latency (with EWMA) and socket states.
+      tags:
+        - Dashboard
+      parameters:
+        - name: agent_id
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Specific agent identifier. If omitted, uses the primary active agent.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+            minimum: 5
+            maximum: 200
+          description: Number of recent data points to retrieve.
+      responses:
+        '200':
+          description: Time-series telemetry points.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricsHistory'
+
+  /api/v1/incidents:
+    get:
+      summary: List Recent Incidents
+      description: Retrieves the list of active and recently resolved alerts.
+      tags:
+        - Incidents
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        '200':
+          description: List of incidents.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Incident'
+
+components:
+  securitySchemes:
+    SentinelTokenAuth:
+      type: apiKey
+      in: header
+      name: X-Sentinel-Token
+      description: Pre-shared authentication token configured between agent and server.
+
+  schemas:
+    HealthStatus:
+      type: object
+      required:
+        - status
+        - version
+        - database
+        - timestamp
+      properties:
+        status:
+          type: string
+          example: "UP"
+        version:
+          type: string
+          example: "0.1.0"
+        database:
+          type: string
+          example: "connected"
+        timestamp:
+          type: number
+          format: float
+          example: 1710002400.0
+
+    TCPMetrics:
+      type: object
+      required:
+        - established
+        - listen
+        - time_wait
+        - close_wait
+        - syn_sent
+        - syn_recv
+        - other
+        - total
+      properties:
+        established:
+          type: integer
+          minimum: 0
+          example: 35
+        listen:
+          type: integer
+          minimum: 0
+          example: 8
+        time_wait:
+          type: integer
+          minimum: 0
+          example: 14
+        close_wait:
+          type: integer
+          minimum: 0
+          example: 0
+        syn_sent:
+          type: integer
+          minimum: 0
+          example: 0
+        syn_recv:
+          type: integer
+          minimum: 0
+          example: 0
+        other:
+          type: integer
+          minimum: 0
+          example: 3
+        total:
+          type: integer
+          minimum: 0
+          example: 60
+
+    HTTPCheck:
+      type: object
+      required:
+        - target_name
+        - url
+        - status_code
+        - latency_ms
+        - success
+      properties:
+        target_name:
+          type: string
+          example: "api_gateway"
+        url:
+          type: string
+          format: uri
+          example: "http://127.0.0.1:8080/health"
+        status_code:
+          type: integer
+          example: 200
+        latency_ms:
+          type: number
+          format: float
+          example: 32.45
+        success:
+          type: boolean
+          example: true
+        error_message:
+          type: string
+          nullable: true
+          example: null
+
+    TelemetryPayload:
+      type: object
+      required:
+        - agent_id
+        - timestamp
+        - tcp_metrics
+        - http_checks
+      properties:
+        agent_id:
+          type: string
+          minLength: 3
+          example: "host-ubuntu-01"
+        timestamp:
+          type: number
+          format: float
+          example: 1710002400.125
+        tcp_metrics:
+          $ref: '#/components/schemas/TCPMetrics'
+        http_checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/HTTPCheck'
+
+    IngestResponse:
+      type: object
+      required:
+        - status
+        - recorded_at
+        - incidents_evaluated
+      properties:
+        status:
+          type: string
+          example: "success"
+        recorded_at:
+          type: number
+          format: float
+          example: 1710002400.150
+        incidents_evaluated:
+          type: integer
+          example: 1
+
+    DashboardSummary:
+      type: object
+      required:
+        - system_status
+        - server_time
+        - agents_online
+        - total_agents
+        - active_incidents_count
+      properties:
+        system_status:
+          type: string
+          enum: [HEALTHY, DEGRADED, CRITICAL]
+          example: "HEALTHY"
+        server_time:
+          type: number
+          format: float
+          example: 1710002405.0
+        agents_online:
+          type: integer
+          example: 1
+        total_agents:
+          type: integer
+          example: 1
+        active_incidents_count:
+          type: integer
+          example: 0
+        agent:
+          type: object
+          properties:
+            agent_id:
+              type: string
+              example: "host-ubuntu-01"
+            status:
+              type: string
+              enum: [ONLINE, OFFLINE]
+              example: "ONLINE"
+            last_seen_seconds_ago:
+              type: number
+              format: float
+              example: 2.1
+            latest_tcp:
+              $ref: '#/components/schemas/TCPMetrics'
+            latest_http:
+              $ref: '#/components/schemas/HTTPCheck'
+
+    TimeSeriesPoint:
+      type: object
+      required:
+        - timestamp
+        - formatted_time
+        - latency_ms
+        - ewma_latency_ms
+        - tcp_established
+        - tcp_close_wait
+        - tcp_time_wait
+      properties:
+        timestamp:
+          type: number
+          format: float
+          example: 1710002150.0
+        formatted_time:
+          type: string
+          example: "13:15:50"
+        latency_ms:
+          type: number
+          format: float
+          example: 28.5
+        ewma_latency_ms:
+          type: number
+          format: float
+          example: 27.9
+        tcp_established:
+          type: integer
+          example: 32
+        tcp_close_wait:
+          type: integer
+          example: 0
+        tcp_time_wait:
+          type: integer
+          example: 10
+
+    MetricsHistory:
+      type: object
+      required:
+        - agent_id
+        - points_count
+        - series
+      properties:
+        agent_id:
+          type: string
+          example: "host-ubuntu-01"
+        points_count:
+          type: integer
+          example: 50
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeSeriesPoint'
+
+    Incident:
+      type: object
+      required:
+        - id
+        - incident_type
+        - agent_id
+        - severity
+        - status
+        - started_at
+        - message
+      properties:
+        id:
+          type: integer
+          example: 101
+        incident_type:
+          type: string
+          enum: [SERVICE_DOWN, CLOSE_WAIT_LEAK, HIGH_CONCURRENCY, LATENCY_ANOMALY, AGENT_OFFLINE]
+          example: "SERVICE_DOWN"
+        agent_id:
+          type: string
+          example: "host-ubuntu-01"
+        severity:
+          type: string
+          enum: [INFO, WARNING, CRITICAL]
+          example: "CRITICAL"
+        status:
+          type: string
+          enum: [FIRING, RESOLVED]
+          example: "RESOLVED"
+        started_at:
+          type: number
+          format: float
+          example: 1710002300.0
+        resolved_at:
+          type: number
+          format: float
+          nullable: true
+          example: 1710002345.0
+        duration_seconds:
+          type: number
+          format: float
+          nullable: true
+          example: 45.0
+        message:
+          type: string
+          example: "Target 'api_gateway' returned Connection Refused"
+
+    ErrorResponse:
+      type: object
+      required:
+        - detail
+      properties:
+        detail:
+          type: string
+          example: "Invalid or missing X-Sentinel-Token header"
+
+    ValidationErrorResponse:
+      type: object
+      required:
+        - detail
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            properties:
+              loc:
+                type: array
+                items:
+                  type: string
+              msg:
+                type: string
+              type:
+                type: string
+
+
+
+
