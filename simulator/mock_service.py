@@ -17,15 +17,25 @@ import socketserver
 import sys
 import time
 
+# Standard ANSI Color codes (Zero-dependency formatting)
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+RED = "\033[91m"
+CYAN = "\033[96m"
+MAGENTA = "\033[95m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+RESET = "\033[0m"
+
 
 class MockServiceHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
-        """Format request logging with timestamp."""
-        sys.stderr.write(
-            f"[{time.strftime('%H:%M:%S')}] {self.address_string()} - {format % args}\n"
-        )
+        """Suppress default HTTP log to output our custom colorized telemetry log."""
+        pass
 
     def do_GET(self) -> None:
+        timestamp_str = time.strftime("%H:%M:%S")
+
         if self.path in ("/", "/health"):
             response_data = {
                 "status": "healthy",
@@ -39,8 +49,12 @@ class MockServiceHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
 
+            sys.stderr.write(
+                f"{DIM}[{timestamp_str}]{RESET} {GREEN}{BOLD}[200 OK]{RESET} "
+                f"{self.address_string()} -> {CYAN}GET {self.path}{RESET} (Instant)\n"
+            )
+
         elif self.path.startswith("/slow"):
-            # Simulate artificial latency spike (default 0.8s)
             delay = 0.8
             time.sleep(delay)
             response_data = {
@@ -54,8 +68,13 @@ class MockServiceHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
 
+            sys.stderr.write(
+                f"{DIM}[{timestamp_str}]{RESET} {YELLOW}{BOLD}[200 DEGRADED]{RESET} "
+                f"{self.address_string()} -> {CYAN}GET {self.path}{RESET} "
+                f"{YELLOW}(Injected Latency: {int(delay * 1000)}ms){RESET}\n"
+            )
+
         elif self.path.startswith("/error"):
-            # Simulate upstream server fault (HTTP 500)
             response_data = {
                 "status": "error",
                 "detail": "Simulated database connection failure",
@@ -67,10 +86,18 @@ class MockServiceHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
 
+            sys.stderr.write(
+                f"{DIM}[{timestamp_str}]{RESET} {RED}{BOLD}[500 SERVER ERROR]{RESET} "
+                f"{self.address_string()} -> {CYAN}GET {self.path}{RESET} "
+                f"{RED}(Internal Failure Injected){RESET}\n"
+            )
+
         elif self.path.startswith("/crash"):
             self.send_response(503)
             self.end_headers()
-            sys.stderr.write("\n[CRASH INJECTION] Hard crash requested. Shutting down.\n")
+            sys.stderr.write(
+                f"\n{RED}{BOLD}💥 [CRASH INJECTION] Hard crash requested by {self.address_string()}! Terminating process...{RESET}\n"
+            )
             sys.exit(1)
 
         else:
@@ -79,21 +106,29 @@ class MockServiceHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"status": "not_found"}')
 
+            sys.stderr.write(
+                f"{DIM}[{timestamp_str}]{RESET} {MAGENTA}[404 NOT FOUND]{RESET} "
+                f"{self.address_string()} -> {self.path}\n"
+            )
+
 
 def run_mock_server(host: str = "127.0.0.1", port: int = 8080) -> None:
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer((host, port), MockServiceHandler) as httpd:
-        print(f"🚀 Sentinel Mock Service running at http://{host}:{port}")
-        print("Available test endpoints:")
-        print(f"  • http://{host}:{port}/health  (Returns 200 OK)")
-        print(f"  • http://{host}:{port}/slow    (Injects ~800ms latency)")
-        print(f"  • http://{host}:{port}/error   (Returns 500 Server Error)")
-        print(f"  • http://{host}:{port}/crash   (Simulates immediate service death)")
-        print("\nPress Ctrl+C to stop.\n")
+        print(f"\n{CYAN}{BOLD}╔══════════════════════════════════════════════════════════╗{RESET}")
+        print(f"{CYAN}{BOLD}║         🚀  Sentinel Mock Target Service Started         ║{RESET}")
+        print(f"{CYAN}{BOLD}╚══════════════════════════════════════════════════════════╝{RESET}")
+        print(f"📡 {BOLD}Listening on:{RESET} {CYAN}http://{host}:{port}{RESET}")
+        print(f"\n{BOLD}Available Scenarios:{RESET}")
+        print(f"  {GREEN}●{RESET} {BOLD}Normal Health:{RESET}    http://{host}:{port}/health  {DIM}(200 OK, instant){RESET}")
+        print(f"  {YELLOW}●{RESET} {BOLD}High Latency:{RESET}     http://{host}:{port}/slow    {DIM}(200 OK, +800ms delay){RESET}")
+        print(f"  {RED}●{RESET} {BOLD}Server Error:{RESET}     http://{host}:{port}/error   {DIM}(500 Internal Error){RESET}")
+        print(f"  {RED}{BOLD}✖{RESET} {BOLD}Hard Collapse:{RESET}    http://{host}:{port}/crash   {DIM}(Simulates dead process){RESET}")
+        print(f"\n{DIM}Press Ctrl+C to terminate cleanly.{RESET}\n")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
-            print("\nShutting down mock service...")
+            print(f"\n{YELLOW}Shutting down mock service...{RESET}")
 
 
 if __name__ == "__main__":
