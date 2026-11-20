@@ -96,7 +96,7 @@ class MockServiceHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(503)
             self.end_headers()
             sys.stderr.write(
-                f"\n{RED}{BOLD}💥 [CRASH INJECTION] Hard crash requested by {self.address_string()}! Terminating process...{RESET}\n"
+                f"\n{RED}{BOLD}[CRASH INJECTION] Hard crash requested by {self.address_string()}! Terminating process...{RESET}\n"
             )
             sys.exit(1)
 
@@ -115,15 +115,15 @@ class MockServiceHandler(http.server.BaseHTTPRequestHandler):
 def run_mock_server(host: str = "127.0.0.1", port: int = 8080) -> None:
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer((host, port), MockServiceHandler) as httpd:
-        print(f"\n{CYAN}{BOLD}╔══════════════════════════════════════════════════════════╗{RESET}")
-        print(f"{CYAN}{BOLD}║         🚀  Sentinel Mock Target Service Started         ║{RESET}")
-        print(f"{CYAN}{BOLD}╚══════════════════════════════════════════════════════════╝{RESET}")
-        print(f"📡 {BOLD}Listening on:{RESET} {CYAN}http://{host}:{port}{RESET}")
+        print(f"\n{CYAN}{BOLD}============================================================{RESET}")
+        print(f"{CYAN}{BOLD}           Sentinel Mock Target Service Started             {RESET}")
+        print(f"{CYAN}{BOLD}============================================================{RESET}")
+        print(f"Listening on: {CYAN}http://{host}:{port}{RESET}")
         print(f"\n{BOLD}Available Scenarios:{RESET}")
-        print(f"  {GREEN}●{RESET} {BOLD}Normal Health:{RESET}    http://{host}:{port}/health  {DIM}(200 OK, instant){RESET}")
-        print(f"  {YELLOW}●{RESET} {BOLD}High Latency:{RESET}     http://{host}:{port}/slow    {DIM}(200 OK, +800ms delay){RESET}")
-        print(f"  {RED}●{RESET} {BOLD}Server Error:{RESET}     http://{host}:{port}/error   {DIM}(500 Internal Error){RESET}")
-        print(f"  {RED}{BOLD}✖{RESET} {BOLD}Hard Collapse:{RESET}    http://{host}:{port}/crash   {DIM}(Simulates dead process){RESET}")
+        print(f"  - {BOLD}Normal Health:{RESET}    http://{host}:{port}/health  {DIM}(200 OK, instant){RESET}")
+        print(f"  - {BOLD}High Latency:{RESET}     http://{host}:{port}/slow    {DIM}(200 OK, +800ms delay){RESET}")
+        print(f"  - {BOLD}Server Error:{RESET}     http://{host}:{port}/error   {DIM}(500 Internal Error){RESET}")
+        print(f"  - {BOLD}Hard Collapse:{RESET}    http://{host}:{port}/crash   {DIM}(Simulates dead process){RESET}")
         print(f"\n{DIM}Press Ctrl+C to terminate cleanly.{RESET}\n")
         try:
             httpd.serve_forever()

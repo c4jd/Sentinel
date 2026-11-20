@@ -36,6 +36,8 @@ venv.bak/
 
 # SQLite databases & local logs
 *.db
+*.db-shm
+*.db-wal
 *.sqlite3
 *.log
 

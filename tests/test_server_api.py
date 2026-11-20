@@ -1,0 +1,169 @@
+"""Integration tests for the Sentinel Central Server API."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import time
+import unittest
+
+from fastapi.testclient import TestClient
+
+from server.database import init_db
+from server.main import app
+
+VALID_TOKEN = "sentinel-shared-secret-change-me"
+
+
+class TestServerAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # Use an isolated temporary SQLite database for tests
+        cls.temp_db_fd, cls.temp_db_path = tempfile.mkstemp(suffix=".db")
+        os.environ["SENTINEL_DB_PATH"] = cls.temp_db_path
+        init_db(cls.temp_db_path)
+        cls.client = TestClient(app)
+
+        # Ingest baseline record so summary and history endpoints have data
+        baseline_payload = {
+            "agent_id": "test-node-01",
+            "timestamp": time.time(),
+            "tcp_metrics": {
+                "established": 20,
+                "listen": 3,
+                "time_wait": 5,
+                "close_wait": 0,
+                "syn_sent": 0,
+                "syn_recv": 0,
+                "other": 0,
+                "total": 28,
+            },
+            "http_checks": [
+                {
+                    "target_name": "primary_service",
+                    "url": "http://127.0.0.1:8080/health",
+                    "status_code": 200,
+                    "latency_ms": 22.0,
+                    "success": True,
+                    "error_message": None,
+                }
+            ],
+        }
+        cls.client.post(
+            "/api/v1/telemetry",
+            json=baseline_payload,
+            headers={"X-Sentinel-Token": VALID_TOKEN},
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        os.close(cls.temp_db_fd)
+        if os.path.exists(cls.temp_db_path):
+            os.remove(cls.temp_db_path)
+
+    def test_health_endpoint(self) -> None:
+        """Verify health check endpoint returns 200 and UP status."""
+        response = self.client.get("/api/v1/health")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["status"], "UP")
+        self.assertEqual(data["database"], "connected")
+        self.assertIn("version", data)
+
+    def test_telemetry_missing_token_unauthorized(self) -> None:
+        """Verify 401 response when token header is omitted."""
+        payload = {
+            "agent_id": "test-node",
+            "timestamp": time.time(),
+            "tcp_metrics": {
+                "established": 10,
+                "listen": 2,
+                "time_wait": 0,
+                "close_wait": 0,
+                "syn_sent": 0,
+                "syn_recv": 0,
+                "other": 0,
+                "total": 12,
+            },
+            "http_checks": [],
+        }
+        response = self.client.post("/api/v1/telemetry", json=payload)
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("Invalid or missing X-Sentinel-Token", response.json()["detail"])
+
+    def test_telemetry_invalid_token(self) -> None:
+        """Verify 401 response when token header is incorrect."""
+        payload = {
+            "agent_id": "test-node",
+            "timestamp": time.time(),
+            "tcp_metrics": {
+                "established": 10,
+                "listen": 2,
+                "time_wait": 0,
+                "close_wait": 0,
+                "syn_sent": 0,
+                "syn_recv": 0,
+                "other": 0,
+                "total": 12,
+            },
+            "http_checks": [],
+        }
+        headers = {"X-Sentinel-Token": "wrong-token"}
+        response = self.client.post("/api/v1/telemetry", json=payload, headers=headers)
+        self.assertEqual(response.status_code, 401)
+
+    def test_telemetry_ingest_success(self) -> None:
+        """Verify 201 response and successful storage when payload is valid."""
+        payload = {
+            "agent_id": "test-node-01",
+            "timestamp": time.time(),
+            "tcp_metrics": {
+                "established": 25,
+                "listen": 4,
+                "time_wait": 12,
+                "close_wait": 0,
+                "syn_sent": 0,
+                "syn_recv": 0,
+                "other": 1,
+                "total": 42,
+            },
+            "http_checks": [
+                {
+                    "target_name": "api_gateway",
+                    "url": "http://127.0.0.1:8080/health",
+                    "status_code": 200,
+                    "latency_ms": 18.5,
+                    "success": True,
+                    "error_message": None,
+                }
+            ],
+        }
+        headers = {"X-Sentinel-Token": VALID_TOKEN}
+        response = self.client.post("/api/v1/telemetry", json=payload, headers=headers)
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data["status"], "success")
+
+    def test_dashboard_summary(self) -> None:
+        """Verify dashboard summary reflects ingested telemetry and agent state."""
+        response = self.client.get("/api/v1/dashboard/summary")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIn("system_status", data)
+        self.assertGreaterEqual(data["total_agents"], 1)
+
+    def test_metrics_history(self) -> None:
+        """Verify history endpoint returns ordered time-series points."""
+        response = self.client.get("/api/v1/metrics/history?agent_id=test-node-01&limit=10")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["agent_id"], "test-node-01")
+        self.assertGreaterEqual(len(data["series"]), 1)
+        point = data["series"][0]
+        self.assertIn("latency_ms", point)
+        self.assertIn("ewma_latency_ms", point)
+        self.assertIn("tcp_established", point)
+
+
+if __name__ == "__main__":
+    unittest.main()
