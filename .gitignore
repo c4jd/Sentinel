@@ -40,6 +40,7 @@ venv.bak/
 *.db-wal
 *.sqlite3
 *.log
+.chaos_active
 
 # IDE and OS files
 .DS_Store

@@ -164,6 +164,30 @@ class TestServerAPI(unittest.TestCase):
         self.assertIn("ewma_latency_ms", point)
         self.assertIn("tcp_established", point)
 
+    def test_chaos_ui_page(self) -> None:
+        """Verify the mobile chaos controller HTML page is served."""
+        response = self.client.get("/chaos")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/html", response.headers.get("content-type", ""))
+        self.assertIn("Sentinel Control", response.text)
+
+    def test_chaos_toggle_endpoints(self) -> None:
+        """Verify chaos state toggling via API."""
+        # Check initial or toggle to active
+        res1 = self.client.post("/api/v1/chaos/toggle")
+        self.assertEqual(res1.status_code, 200)
+        state1 = res1.json()["chaos_active"]
+
+        # Check status endpoint
+        res_status = self.client.get("/api/v1/chaos/status")
+        self.assertEqual(res_status.status_code, 200)
+        self.assertEqual(res_status.json()["chaos_active"], state1)
+
+        # Toggle back
+        res2 = self.client.post("/api/v1/chaos/toggle")
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(res2.json()["chaos_active"], not state1)
+
 
 if __name__ == "__main__":
     unittest.main()
