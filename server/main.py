@@ -282,97 +282,74 @@ CHAOS_PAGE_HTML = """<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sentinel Chaos Controller</title>
+    <title>Sentinel Chaos Test</title>
     <style>
         body {
+            background-color: #ffffff;
             font-family: Arial, sans-serif;
-            background-color: #f4f6f8;
             margin: 0;
             padding: 20px;
             display: flex;
-            justify-content: center;
+            flex-direction: column;
+            justify-content: space-evenly;
             align-items: center;
             min-height: 90vh;
-        }
-        .card {
-            background: #ffffff;
-            padding: 28px;
-            border-radius: 8px;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
-            max-width: 360px;
-            width: 100%;
-            text-align: center;
             box-sizing: border-box;
-            border: 1px solid #e2e8f0;
         }
         h1 {
-            font-size: 19px;
             color: #1a202c;
-            margin: 0 0 6px 0;
-        }
-        p.subtitle {
-            color: #718096;
-            font-size: 13px;
-            margin: 0 0 20px 0;
-        }
-        .status-box {
-            padding: 12px;
-            border-radius: 6px;
+            font-size: 24px;
             font-weight: bold;
-            font-size: 14px;
-            margin-bottom: 24px;
+            margin: 0;
+            text-align: center;
+            letter-spacing: 0.5px;
         }
-        .status-normal {
-            background-color: #ebfbee;
-            color: #2b8a3e;
-            border: 1px solid #d3f9d8;
-        }
-        .status-chaos {
-            background-color: #fff5f5;
-            color: #c92a2a;
-            border: 1px solid #ffc9c9;
-        }
-        button {
+        .btn-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
             width: 100%;
-            padding: 18px;
-            font-size: 15px;
+        }
+        .giant-btn {
+            width: 260px;
+            height: 260px;
+            border-radius: 50%;
+            font-size: 20px;
             font-weight: bold;
-            border: none;
-            border-radius: 6px;
+            color: #ffffff;
             cursor: pointer;
-            transition: opacity 0.2s;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+            transition: transform 0.1s, background-color 0.2s, border-color 0.2s;
+            padding: 20px;
+            box-sizing: border-box;
+            line-height: 1.3;
         }
-        button:active {
-            opacity: 0.85;
+        .giant-btn:active {
+            transform: scale(0.95);
         }
-        .btn-cut {
-            background-color: #e03131;
-            color: #ffffff;
+        .state-inactive {
+            background-color: #d32f2f;
+            border: 10px solid #b71c1c;
         }
-        .btn-restore {
-            background-color: #2f9e44;
-            color: #ffffff;
-        }
-        .footer {
-            margin-top: 20px;
-            font-size: 11px;
-            color: #a0aec0;
+        .state-active {
+            background-color: #2e7d32;
+            border: 10px solid #1b5e20;
         }
     </style>
 </head>
 <body>
-    <div class="card">
-        <h1>Sentinel Control</h1>
-        <p class="subtitle">Inyector de fallas para demostracion</p>
-        <div id="status-box" class="status-box status-normal">
-            ESTADO: SERVICIO OPERATIVO
-        </div>
-        <button id="action-btn" class="btn-cut" onclick="toggleFault()">
+    <h1>(Sentinel Chaos Test)</h1>
+
+    <div class="btn-container">
+        <button id="chaos-btn" class="giant-btn state-inactive" onclick="toggleFault()">
             CORTAR SERVICIO
         </button>
-        <div class="footer">
-            Sentinel Prototype - Internal Demo
-        </div>
     </div>
 
     <script>
@@ -382,28 +359,23 @@ CHAOS_PAGE_HTML = """<!DOCTYPE html>
                 const data = await res.json();
                 updateUI(data.chaos_active);
             } catch (err) {
-                console.error("Error fetching chaos status:", err);
+                console.error("Error fetching status:", err);
             }
         }
 
         function updateUI(chaosActive) {
-            const box = document.getElementById("status-box");
-            const btn = document.getElementById("action-btn");
+            const btn = document.getElementById("chaos-btn");
             if (chaosActive) {
-                box.className = "status-box status-chaos";
-                box.innerText = "ESTADO: FALLA INYECTADA (CORTE)";
-                btn.className = "btn-restore";
+                btn.className = "giant-btn state-active";
                 btn.innerText = "RESTAURAR SERVICIO";
             } else {
-                box.className = "status-box status-normal";
-                box.innerText = "ESTADO: SERVICIO OPERATIVO";
-                btn.className = "btn-cut";
+                btn.className = "giant-btn state-inactive";
                 btn.innerText = "CORTAR SERVICIO";
             }
         }
 
         async function toggleFault() {
-            const btn = document.getElementById("action-btn");
+            const btn = document.getElementById("chaos-btn");
             btn.disabled = true;
             try {
                 if (navigator.vibrate) {
@@ -419,7 +391,6 @@ CHAOS_PAGE_HTML = """<!DOCTYPE html>
             }
         }
 
-        // Check initial state on load
         fetchStatus();
     </script>
 </body>

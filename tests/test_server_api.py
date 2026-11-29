@@ -169,7 +169,7 @@ class TestServerAPI(unittest.TestCase):
         response = self.client.get("/chaos")
         self.assertEqual(response.status_code, 200)
         self.assertIn("text/html", response.headers.get("content-type", ""))
-        self.assertIn("Sentinel Control", response.text)
+        self.assertIn("(Sentinel Chaos Test)", response.text)
 
     def test_chaos_toggle_endpoints(self) -> None:
         """Verify chaos state toggling via API."""
