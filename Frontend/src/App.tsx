@@ -235,7 +235,7 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_KEYS.config, JSON.stringify(appliedConfig));
     } catch {
-      
+      // Ignore storage errors (e.g. private browsing / quota limits)
     }
   }, [appliedConfig]);
 
@@ -244,21 +244,17 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
     } catch {
-      
+      // Ignore storage errors (e.g. private browsing / quota limits)
     }
   }, [settings]);
 
-  
   useEffect(() => {
     if (settings.isPaused) {
-      setConnectionStatus('paused');
       return;
     }
 
     const baseUrl = normalizeBaseUrl(settings.apiBaseUrl);
     if (!baseUrl) {
-      setConnectionStatus('disconnected');
-      setConnectionError('No Telemetry API Base URL configured in Settings.');
       return;
     }
 
@@ -323,7 +319,6 @@ export default function App() {
       }
     };
 
-    setConnectionStatus('connecting');
     collectTelemetry();
 
     const safeInterval = Math.max(500, appliedConfig.pollIntervalMs);
@@ -463,7 +458,7 @@ export default function App() {
       localStorage.removeItem(STORAGE_KEYS.config);
       localStorage.removeItem(STORAGE_KEYS.settings);
     } catch {
-      
+      // Ignore storage errors (e.g. private browsing / quota limits)
     }
     setAppliedConfig(DEFAULT_CONFIG);
     setDraftConfig(DEFAULT_CONFIG);
@@ -479,6 +474,17 @@ export default function App() {
     appliedConfig.monitorUdp ? 'UDP' : null,
   ].filter(Boolean).join(' + ');
 
+  const effectiveConnectionStatus: ConnectionStatus = settings.isPaused
+    ? 'paused'
+    : !normalizeBaseUrl(settings.apiBaseUrl)
+      ? 'disconnected'
+      : connectionStatus;
+
+  const effectiveConnectionError =
+    !settings.isPaused && !normalizeBaseUrl(settings.apiBaseUrl)
+      ? 'No Telemetry API Base URL configured in Settings.'
+      : connectionError;
+
   const statusLabel: Record<ConnectionStatus, string> = {
     connected: appliedConfig.dryRunMode ? 'MODE: DRY-RUN' : 'COLLECTOR: ONLINE',
     connecting: 'COLLECTOR: CONNECTING',
@@ -487,9 +493,9 @@ export default function App() {
   };
 
   const statusDotClass =
-    connectionStatus === 'disconnected'
+    effectiveConnectionStatus === 'disconnected'
       ? 'disconnected'
-      : connectionStatus === 'paused' || connectionStatus === 'connecting'
+      : effectiveConnectionStatus === 'paused' || effectiveConnectionStatus === 'connecting'
         ? 'paused'
         : appliedConfig.dryRunMode
           ? 'dryrun'
@@ -538,7 +544,7 @@ export default function App() {
         <div className="sidebar-footer">
           <div className="footer-status">
             <span className={`status-dot ${statusDotClass}`} />
-            <span>{statusLabel[connectionStatus]}</span>
+            <span>{statusLabel[effectiveConnectionStatus]}</span>
           </div>
           <span className="footer-meta">{activeProtocols} | {appliedConfig.interfaceScope}</span>
         </div>
@@ -550,9 +556,9 @@ export default function App() {
           <p>Live Node Diagnostics & Socket Inspection</p>
         </header>
 
-        {connectionError && !settings.isPaused && (
+        {effectiveConnectionError && !settings.isPaused && (
           <div className="config-notice error stream-alert">
-            {connectionError}
+            {effectiveConnectionError}
           </div>
         )}
 

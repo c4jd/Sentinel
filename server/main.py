@@ -571,6 +571,26 @@ def post_chaos_toggle(container: Optional[str] = Query(None)) -> Dict[str, Any]:
 FRONTEND_DIST = os.path.join(PROJECT_ROOT, "Frontend", "dist")
 if os.path.isdir(FRONTEND_DIST) and os.path.isfile(os.path.join(FRONTEND_DIST, "index.html")):
     app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
+else:
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def root_fallback() -> HTMLResponse:
+        return HTMLResponse(
+            content="""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Sentinel Server</title></head>
+<body style="font-family: sans-serif; max-width: 640px; margin: 48px auto; line-height: 1.6;">
+  <h1>Sentinel Central Server</h1>
+  <p>The backend API is running, but the React dashboard bundle (<code>Frontend/dist</code>) has not been built yet.</p>
+  <p>Build the frontend with:</p>
+  <pre>cd Frontend &amp;&amp; npm install &amp;&amp; npm run build</pre>
+  <ul>
+    <li><a href="/docs">Interactive API Docs (Swagger UI)</a></li>
+    <li><a href="/chaos">Mobile Chaos Control UI</a></li>
+    <li><a href="/api/v1/health">Server Health JSON</a></li>
+  </ul>
+</body>
+</html>"""
+        )
 
 
 if __name__ == "__main__":

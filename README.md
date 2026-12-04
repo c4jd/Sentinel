@@ -88,28 +88,33 @@ For a comprehensive breakdown of the internal design, mathematical models, and d
 ```text
 sentinel/
 ├── README.md                  # Project overview and quickstart guide
-├── .gitignore                 # Standard Python & OS ignore rules
-├── requirements.txt           # Server dependencies (FastAPI, Uvicorn, requests)
+├── .gitignore                 # Python, Node, and database ignore rules
+├── requirements.txt           # Server dependencies (FastAPI, Uvicorn, Pydantic)
+├── api/
+│   └── openapi.yml            # OpenAPI 3.0.3 API specification
+├── scripts/
+│   └── setup.sh               # Automated setup script for Ubuntu/Debian/macOS
 ├── agent/                     # Lightweight host agent (Python standard library)
 │   ├── sentinel_agent.py      # Agent entrypoint and event loop
-│   ├── proc_parser.py         # Kernel /proc/net/tcp parser
+│   ├── proc_parser.py         # Kernel /proc/net/tcp & tcp6 parser
 │   ├── http_checker.py        # HTTP synthetic health checks
 │   └── config.example.json    # Agent configuration template
 ├── server/                    # Central management and ingestion server
-│   ├── main.py                # FastAPI REST API entrypoint
-│   ├── database.py            # SQLite connection and migration logic
-│   ├── alert_engine.py        # Rule evaluator and EWMA anomaly detector
-│   ├── discord_notifier.py    # Webhook integration and rich embed builder
+│   ├── main.py                # FastAPI REST API, Chaos UI, and static frontend mount
+│   ├── database.py            # SQLite connection and persistence layer
+│   ├── alert_engine.py        # Threshold rules, EWMA detector, and watchdog
+│   ├── discord_notifier.py    # Discord Webhook embed dispatcher
 │   └── models.py              # Pydantic schemas and data validation
-├── dashboard/                 # Frontend visualization
-│   ├── static/                # Vanilla JavaScript and styling
-│   └── templates/             # HTML templates served by FastAPI
+├── Frontend/                  # React + TypeScript + Recharts web dashboard
+├── tools/
+│   └── terminal_dashboard.py  # Live ANSI terminal dashboard for CLI monitoring
 ├── simulator/                 # Controlled fault injection and testing tools
-│   ├── chaos_simulator.py     # Fault injector (socket leaks, latency spikes)
-│   └── mock_service.py        # Lightweight dummy HTTP target
+│   ├── chaos_simulator.py     # Fault injector (container pause & socket leaks)
+│   └── mock_service.py        # Lightweight HTTP mock target (/health, /slow, /error)
 ├── tests/                     # Unit and integration test suites
 └── docs/                      # Technical and operational documentation
     ├── architecture.md        # Comprehensive architecture and design document
+    ├── demo_guide.md          # Live demo runbook (Jellyfin + Discord + Chaos UI)
     └── git-workflow.md        # Git branching, commit conventions, and PR workflow
 ```
 
@@ -119,101 +124,102 @@ sentinel/
 
 ### Prerequisites
 
-* **Operating System:** Linux (Ubuntu 20.04+ recommended; WSL2 or Linux VM supported).
-* **Runtime:** Python 3.10 or higher.
+* **Operating System:** Linux (Ubuntu 22.04+ / Debian 12+ recommended; WSL2 or Linux VM supported; macOS supported for server/dashboard development).
+* **Python:** 3.10 or higher (`python3-venv` and `python3-pip` on Ubuntu/Debian).
+* **Node.js (Optional, for React Web UI):** Node.js 20+ and `npm` (the backend API, CLI Dashboard, and `/chaos` UI work without Node).
 * **Network:** Local network connectivity between the agent host and the server.
 
 ---
 
-### Step 1: Central Server Setup
+### Option 1: Automated One-Command Setup (Recommended)
 
-1. **Clone the repository:**
+```bash
+git clone git@github.com:c4jd/Sentinel.git
+cd Sentinel
+./scripts/setup.sh
+```
+
+The setup script creates `.venv`, installs Python dependencies, initializes `agent/config.json`, builds the React `Frontend/` (if `npm` is available), and runs the automated test suite.
+
+---
+
+### Option 2: Manual Setup
+
+1. **Clone and create a virtual environment:**
    ```bash
    git clone git@github.com:c4jd/Sentinel.git
    cd Sentinel
-   ```
-
-2. **Create and activate a virtual environment:**
-   ```bash
    python3 -m venv .venv
    source .venv/bin/activate
-   ```
-
-3. **Install server dependencies:**
-   ```bash
    pip install -r requirements.txt
    ```
 
-4. **Configure environment variables:**
-   Copy the sample environment file and provide your webhook URL:
+2. **(Optional) Build the React Web Dashboard:**
    ```bash
+   cd Frontend
+   npm install
+   npm run build
+   cd ..
+   ```
+
+---
+
+### Running Sentinel
+
+1. **Start the Central Server (Terminal 1):**
+   ```bash
+   source .venv/bin/activate
    export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/your/webhook/url"
-   export SENTINEL_AUTH_TOKEN="your-shared-secret-token"
+   export SENTINEL_AUTH_TOKEN="sentinel-shared-secret-change-me"
+   python3 server/main.py
    ```
+   * **React Web Dashboard:** `http://localhost:8000/`
+   * **Interactive API Documentation (Swagger UI):** `http://localhost:8000/docs`
+   * **Mobile Chaos Control UI:** `http://localhost:8000/chaos`
 
-5. **Launch the server:**
+   Verify Discord integration anytime with:
    ```bash
-   uvicorn server.main:app --host 0.0.0.0 --port 8000 --reload
+   curl -X POST http://localhost:8000/api/v1/alerts/test
    ```
-   * Interactive API Documentation (Swagger UI): `http://localhost:8000/docs`
-   * Web Dashboard: `http://localhost:8000/dashboard`
 
----
-
-### Step 2: Agent Setup (on the Monitored Linux Host)
-
-The Sentinel Agent uses the Python standard library to maintain zero operational friction on the host.
-
-1. **Navigate to the agent directory:**
+2. **Configure and Run the Host Agent (Terminal 2):**
    ```bash
-   cd agent
-   cp config.example.json config.json
+   cp agent/config.example.json agent/config.json
+   python3 agent/sentinel_agent.py
    ```
+   *(The agent uses only the Python standard library and can run on remote Linux hosts without installing `.venv` or `requirements.txt`.)*
 
-2. **Update `config.json`:**
-   ```json
-   {
-     "agent_id": "host-linux-node-01",
-     "server_url": "http://<SERVER_IP>:8000/api/v1/telemetry",
-     "auth_token": "your-shared-secret-token",
-     "collection_interval_seconds": 5,
-     "http_targets": [
-       {
-         "name": "local_web_service",
-         "url": "http://127.0.0.1:8080/health",
-         "timeout_seconds": 2
-       }
-     ]
-   }
-   ```
-
-3. **Run the agent:**
+3. **(Optional) Launch the Internal CLI Dashboard (Terminal 3):**
    ```bash
-   python3 sentinel_agent.py
+   python3 tools/terminal_dashboard.py
    ```
 
 ---
 
-## 🧪 Testing with Chaos Simulator
+## 🧪 Testing with Simulator & Chaos Tools
 
-Sentinel includes a self-contained simulator to inject controlled failures and verify alert behaviors:
+Sentinel includes a mock target service and controlled fault injection tools:
 
 ```bash
-# Terminal 1: Launch dummy service
+# Terminal 1: Launch mock HTTP target (/health, /slow, /error, /crash)
 python3 simulator/mock_service.py --port 8080
 
-# Terminal 2: Inject deliberate CLOSE_WAIT socket leaks
-python3 simulator/chaos_simulator.py --leak-sockets 25
+# Terminal 2: Inject held TCP connections on target port
+python3 simulator/chaos_simulator.py --leak-sockets 20 --target-port 8080
 
-# Terminal 3: Inject artificial latency
-python3 simulator/chaos_simulator.py --latency-ms 750
+# Toggle Docker container pause/unpause (defaults to 'jellyfin-demo')
+python3 simulator/chaos_simulator.py --toggle
 ```
+
+For full live demonstration instructions (including Jellyfin setup and mobile `/chaos` usage), see the [Live Demonstration Guide](docs/demo_guide.md).
 
 ---
 
 ## 📚 Team Documentation & Workflows
 
 * [Architecture & Detailed Design](docs/architecture.md): Deep-dive into `/proc/net/tcp` parsing, EWMA calculation, state machines, and API schemas.
+* [OpenAPI Specification](api/openapi.yml): Formal API contract between agent, server, and frontend.
+* [Live Demonstration Guide](docs/demo_guide.md): Step-by-step live demo runbook.
 * [Git & GitHub Workflow](docs/git-workflow.md): Branching model, code review rules, commit conventions, and security guidelines.
 
 ---
