@@ -24,7 +24,7 @@ Create a sample media folder and launch an isolated container named `jellyfin-de
 ```bash
 mkdir -p ~/jellyfin_demo_media
 curl -L -o ~/jellyfin_demo_media/demo_video.mp4 \
-  http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4
+  http://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_1080p_30fps_normal.mp4
 
 docker run -d \
   --name jellyfin-demo \
