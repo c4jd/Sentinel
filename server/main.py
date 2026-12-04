@@ -6,6 +6,7 @@ health checks, and aggregated status for the monitoring dashboard.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -17,6 +18,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -25,14 +27,18 @@ if PROJECT_ROOT not in sys.path:
 
 from simulator.chaos_simulator import is_chaos_active, toggle_chaos
 
+from server.alert_engine import AlertEngine
 from server.database import (
     check_db_health,
     get_active_agents,
+    get_active_incidents_count,
     get_latest_telemetry,
+    get_recent_incidents,
     get_telemetry_history,
     init_db,
     store_telemetry,
 )
+from server.discord_notifier import is_discord_configured, send_test_notification
 from server.models import (
     AgentStatusEnum,
     DashboardAgentInfo,
@@ -50,14 +56,34 @@ from server.models import (
 
 SERVER_VERSION = "0.1.0"
 SHARED_AUTH_TOKEN = os.environ.get("SENTINEL_AUTH_TOKEN", "sentinel-shared-secret-change-me")
+alert_engine = AlertEngine()
+
+
+async def _watchdog_loop() -> None:
+    """Periodic background watchdog checking for silent/offline agents."""
+    while True:
+        try:
+            await asyncio.sleep(5.0)
+            alert_engine.check_offline_agents()
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            sys.stderr.write(f"[WARN] Watchdog loop error: {exc}\n")
 
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan context for startup and shutdown hooks."""
     init_db()
-    print(f"[{time.strftime('%H:%M:%S')}] [INFO] Sentinel Server database initialized.")
-    yield
+    discord_state = "configured" if is_discord_configured() else "not configured (set DISCORD_WEBHOOK_URL)"
+    print(f"[{time.strftime('%H:%M:%S')}] [INFO] Sentinel Server initialized. Discord webhook: {discord_state}")
+    watchdog_task = asyncio.create_task(_watchdog_loop())
+    try:
+        yield
+    finally:
+        watchdog_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watchdog_task
 
 
 app = FastAPI(
@@ -108,6 +134,7 @@ def get_health() -> HealthStatus:
         version=SERVER_VERSION,
         database="connected" if db_connected else "disconnected",
         timestamp=time.time(),
+        discord_configured=is_discord_configured(),
     )
 
 
@@ -126,10 +153,11 @@ def ingest_telemetry(
     recorded_time = time.time()
     try:
         store_telemetry(payload)
+        eval_result = alert_engine.evaluate_telemetry(payload)
         return IngestResponse(
             status="success",
             recorded_at=recorded_time,
-            incidents_evaluated=0,
+            incidents_evaluated=eval_result["incidents_evaluated"],
         )
     except Exception as exc:
         sys.stderr.write(f"[ERROR] Database persistence error: {exc}\n")
@@ -148,7 +176,8 @@ def ingest_telemetry(
 def get_dashboard_summary() -> DashboardSummary:
     """Provide aggregated status and latest telemetry metrics for dashboard polling."""
     now = time.time()
-    agents = get_active_agents(timeout_seconds=30.0)
+    timeout_sec = alert_engine.thresholds.heartbeat_timeout_sec
+    agents = get_active_agents(timeout_seconds=timeout_sec)
 
     online_count = sum(1 for a in agents if a["status"] == "ONLINE")
     total_count = len(agents)
@@ -157,7 +186,6 @@ def get_dashboard_summary() -> DashboardSummary:
     agent_info: Optional[DashboardAgentInfo] = None
 
     if latest_record:
-        # Reconstruct TCP metrics
         tcp_metrics = TCPMetrics(
             established=latest_record["established"],
             listen=latest_record["listen"],
@@ -169,34 +197,50 @@ def get_dashboard_summary() -> DashboardSummary:
             total=latest_record["total_tcp"],
         )
 
-        # Parse primary HTTP check
         http_check_obj: Optional[HTTPCheck] = None
         try:
             checks_list = json.loads(latest_record["http_checks_json"])
             if checks_list:
-                http_check_obj = HTTPCheck(**checks_list[0])
+                raw_check = dict(checks_list[0])
+                ewma_val = alert_engine.get_ewma_baseline(
+                    latest_record["agent_id"], raw_check.get("target_name", "primary")
+                )
+                raw_check["ewma_latency_ms"] = ewma_val if ewma_val > 0 else raw_check.get("latency_ms", 0.0)
+                http_check_obj = HTTPCheck(**raw_check)
         except Exception:
             pass
 
-        diff = now - float(latest_record["timestamp"])
+        matching_agent = next(
+            (a for a in agents if a["agent_id"] == latest_record["agent_id"]), None
+        )
+        diff = (
+            matching_agent["last_seen_seconds_ago"]
+            if matching_agent
+            else round(max(0.0, now - float(latest_record["created_at"])), 1)
+        )
         agent_status = (
-            AgentStatusEnum.ONLINE if diff <= 30.0 else AgentStatusEnum.OFFLINE
+            AgentStatusEnum.ONLINE if diff <= timeout_sec else AgentStatusEnum.OFFLINE
         )
 
         agent_info = DashboardAgentInfo(
             agent_id=latest_record["agent_id"],
             status=agent_status,
-            last_seen_seconds_ago=round(diff, 1),
+            last_seen_seconds_ago=diff,
             latest_tcp=tcp_metrics,
             latest_http=http_check_obj,
         )
 
-    # Determine overall system health
-    if online_count == 0 and total_count > 0:
+    firing_incidents = get_recent_incidents(limit=50, status_filter="FIRING")
+    active_count = len(firing_incidents)
+    has_critical_incident = any(i["severity"] == "CRITICAL" for i in firing_incidents)
+
+    if (online_count == 0 and total_count > 0) or has_critical_incident:
         system_status = SystemStatusEnum.CRITICAL
     elif agent_info and agent_info.latest_http and not agent_info.latest_http.success:
         system_status = SystemStatusEnum.CRITICAL
-    elif agent_info and agent_info.latest_tcp and agent_info.latest_tcp.close_wait > 5:
+    elif active_count > 0 or (
+        agent_info and agent_info.latest_tcp and agent_info.latest_tcp.close_wait > alert_engine.thresholds.close_wait_threshold
+    ):
         system_status = SystemStatusEnum.DEGRADED
     else:
         system_status = SystemStatusEnum.HEALTHY
@@ -206,7 +250,7 @@ def get_dashboard_summary() -> DashboardSummary:
         server_time=now,
         agents_online=online_count,
         total_agents=total_count,
-        active_incidents_count=0,
+        active_incidents_count=active_count,
         agent=agent_info,
     )
 
@@ -225,9 +269,8 @@ def get_metrics_history(
     records = get_telemetry_history(agent_id=agent_id, limit=limit)
     series_points: List[TimeSeriesPoint] = []
 
-    # Simple moving average placeholder until Step 4 EWMA engine is mounted
     ewma_current = 0.0
-    alpha = 0.2
+    alpha = alert_engine.thresholds.ewma_alpha
 
     for r in records:
         ts = float(r["timestamp"])
@@ -235,7 +278,7 @@ def get_metrics_history(
 
         if ewma_current == 0.0:
             ewma_current = latency
-        else:
+        elif latency > 0.0:
             ewma_current = round(alpha * latency + (1 - alpha) * ewma_current, 2)
 
         formatted_time = time.strftime("%H:%M:%S", time.localtime(ts))
@@ -269,8 +312,112 @@ def get_incidents(
     limit: int = Query(20, ge=1, le=100),
 ) -> List[Incident]:
     """Retrieve recent active and resolved incidents."""
-    # Step 3 placeholder: returns empty list until alert engine is connected in Step 4
-    return []
+    rows = get_recent_incidents(limit=limit)
+    return [Incident(**row) for row in rows]
+
+
+@app.post(
+    "/api/v1/alerts/test",
+    tags=["Incidents"],
+    summary="Send Diagnostic Discord Alert",
+)
+def test_discord_alert() -> Dict[str, Any]:
+    """Send a test notification to the configured Discord webhook."""
+    configured = is_discord_configured()
+    sent = send_test_notification() if configured else False
+    return {
+        "configured": configured,
+        "sent": sent,
+        "detail": (
+            "Test notification dispatched to Discord."
+            if sent
+            else "DISCORD_WEBHOOK_URL is not configured or rejected the request."
+        ),
+    }
+
+
+# ============================================================================
+# React Frontend Integration Adapter Endpoints (/api/telemetry, /api/config)
+# ============================================================================
+
+
+@app.get(
+    "/api/telemetry",
+    tags=["Frontend"],
+    summary="React Dashboard Telemetry Adapter",
+)
+def get_frontend_telemetry() -> Dict[str, Any]:
+    """Serve live telemetry and incident events formatted for the React Dashboard."""
+    latest = get_latest_telemetry()
+    recent_incidents = get_recent_incidents(limit=25)
+
+    events: List[Dict[str, Any]] = []
+    for inc in recent_incidents:
+        sev = inc["severity"]
+        level = "CRITICAL" if sev == "CRITICAL" else "WARN"
+        started_str = time.strftime("%H:%M:%S", time.localtime(float(inc["started_at"])))
+
+        if inc["status"] == "RESOLVED" and inc["resolved_at"] is not None:
+            resolved_str = time.strftime("%H:%M:%S", time.localtime(float(inc["resolved_at"])))
+            events.append(
+                {
+                    "id": f"inc-{inc['id']}-resolved",
+                    "time": resolved_str,
+                    "level": "INFO",
+                    "message": f"[RESOLVED] {inc['incident_type']} on {inc['agent_id']} (duration: {inc['duration_seconds']}s)",
+                }
+            )
+
+        events.append(
+            {
+                "id": f"inc-{inc['id']}-firing",
+                "time": started_str,
+                "level": level,
+                "message": f"[{inc['incident_type']}] {inc['message']}",
+            }
+        )
+
+    if not latest:
+        return {
+            "time": time.strftime("%H:%M:%S"),
+            "active_connections": 0,
+            "latency_ms": 0.0,
+            "close_wait_sockets": 0,
+            "time_wait_sockets": 0,
+            "events": events,
+        }
+
+    formatted_time = time.strftime("%H:%M:%S", time.localtime(float(latest["timestamp"])))
+    return {
+        "time": formatted_time,
+        "active_connections": int(latest["established"]),
+        "latency_ms": float(latest["primary_latency_ms"]),
+        "close_wait_sockets": int(latest["close_wait"]),
+        "time_wait_sockets": int(latest["time_wait"]),
+        "events": events,
+    }
+
+
+@app.post(
+    "/api/config",
+    tags=["Frontend"],
+    summary="React Dashboard Config Sync",
+)
+def post_frontend_config(config_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Synchronize alert thresholds pushed from the React Dashboard Configuration tab."""
+    updated = alert_engine.update_thresholds(config_data)
+    return {
+        "status": "applied",
+        "thresholds": {
+            "latencyWarnMs": updated.latency_warn_ms,
+            "latencyCritMs": updated.latency_crit_ms,
+            "closeWaitThreshold": updated.close_wait_threshold,
+            "timeWaitThreshold": updated.time_wait_threshold,
+            "activeConnThreshold": updated.active_conn_threshold,
+            "debounceCount": updated.debounce_count,
+            "cooldownSec": updated.cooldown_sec,
+        },
+    }
 
 
 # ============================================================================
@@ -344,11 +491,11 @@ CHAOS_PAGE_HTML = """<!DOCTYPE html>
     </style>
 </head>
 <body>
-    <h1>(Sentinel Chaos Test)</h1>
+    <h1>Sentinel Chaos Test</h1>
 
     <div class="btn-container">
         <button id="chaos-btn" class="giant-btn state-inactive" onclick="toggleFault()">
-            CORTAR SERVICIO
+            Click!
         </button>
     </div>
 
@@ -367,10 +514,10 @@ CHAOS_PAGE_HTML = """<!DOCTYPE html>
             const btn = document.getElementById("chaos-btn");
             if (chaosActive) {
                 btn.className = "giant-btn state-active";
-                btn.innerText = "RESTAURAR SERVICIO";
+                btn.innerText = "RESTORE SERVICE";
             } else {
                 btn.className = "giant-btn state-inactive";
-                btn.innerText = "CORTAR SERVICIO";
+                btn.innerText = "INTERRUPT SERVICE";
             }
         }
 
@@ -385,7 +532,7 @@ CHAOS_PAGE_HTML = """<!DOCTYPE html>
                 const data = await res.json();
                 updateUI(data.chaos_active);
             } catch (err) {
-                alert("Error de comunicacion con el servidor.");
+                alert("Server Communication Error.");
             } finally {
                 btn.disabled = false;
             }
@@ -418,6 +565,12 @@ def post_chaos_toggle(container: Optional[str] = Query(None)) -> Dict[str, Any]:
         "chaos_active": new_state,
         "message": "Service paused" if new_state else "Service restored",
     }
+
+
+# Serve built React dashboard at '/' if Frontend/dist exists
+FRONTEND_DIST = os.path.join(PROJECT_ROOT, "Frontend", "dist")
+if os.path.isdir(FRONTEND_DIST) and os.path.isfile(os.path.join(FRONTEND_DIST, "index.html")):
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
 
 
 if __name__ == "__main__":

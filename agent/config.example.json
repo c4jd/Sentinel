@@ -1,18 +1,13 @@
 {
-  "agent_id": "host-linux-node-01",
+  "agent_id": "local-jellyfin-node",
   "server_url": "http://127.0.0.1:8000/api/v1/telemetry",
   "auth_token": "sentinel-shared-secret-change-me",
   "collection_interval_seconds": 5,
   "http_targets": [
     {
-      "name": "local_mock_service",
-      "url": "http://127.0.0.1:8080/health",
+      "name": "jellyfin_demo_service",
+      "url": "http://127.0.0.1:8097/health",
       "timeout_seconds": 2.0
-    },
-    {
-      "name": "external_gateway",
-      "url": "https://example.com",
-      "timeout_seconds": 3.0
     }
   ]
 }

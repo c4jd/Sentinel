@@ -6,13 +6,15 @@ for telemetry streams, active incidents, and heartbeat tracking.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from server.models import TelemetryPayload
+
 
 def get_db_path() -> str:
     """Return the database path, evaluated dynamically from environment."""
@@ -29,9 +31,23 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     return conn
 
 
+@contextlib.contextmanager
+def db_session(db_path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    """Context manager that commits on success, rolls back on error, and closes connection."""
+    conn = get_connection(db_path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def init_db(db_path: Optional[str] = None) -> None:
     """Initialize database schema tables if they do not exist."""
-    with get_connection(db_path) as conn:
+    with db_session(db_path) as conn:
         cursor = conn.cursor()
 
         # Telemetry storage
@@ -91,8 +107,6 @@ def init_db(db_path: Optional[str] = None) -> None:
             "CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, started_at DESC)"
         )
 
-        conn.commit()
-
 
 def store_telemetry(payload: TelemetryPayload, db_path: Optional[str] = None) -> int:
     """Persist validated telemetry record into SQLite and update heartbeat."""
@@ -107,7 +121,7 @@ def store_telemetry(payload: TelemetryPayload, db_path: Optional[str] = None) ->
     checks_json = json.dumps([c.model_dump() for c in payload.http_checks])
     now = time.time()
 
-    with get_connection(db_path) as conn:
+    with db_session(db_path) as conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -136,7 +150,7 @@ def store_telemetry(payload: TelemetryPayload, db_path: Optional[str] = None) ->
         )
         record_id = cursor.lastrowid or 0
 
-        # Update or insert heartbeat
+        # Update or insert heartbeat using server receipt time for accurate watchdog skew immunity
         cursor.execute(
             """
             INSERT INTO agents (agent_id, last_seen, status)
@@ -145,10 +159,9 @@ def store_telemetry(payload: TelemetryPayload, db_path: Optional[str] = None) ->
                 last_seen = excluded.last_seen,
                 status = 'ONLINE'
             """,
-            (payload.agent_id, payload.timestamp),
+            (payload.agent_id, now),
         )
 
-        conn.commit()
         return record_id
 
 
@@ -156,7 +169,7 @@ def get_latest_telemetry(
     agent_id: Optional[str] = None, db_path: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
     """Retrieve the single most recent telemetry record."""
-    with get_connection(db_path) as conn:
+    with db_session(db_path) as conn:
         cursor = conn.cursor()
         if agent_id:
             cursor.execute(
@@ -177,7 +190,7 @@ def get_telemetry_history(
     agent_id: Optional[str] = None, limit: int = 50, db_path: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """Retrieve historical telemetry records ordered chronologically ascending."""
-    with get_connection(db_path) as conn:
+    with db_session(db_path) as conn:
         cursor = conn.cursor()
         if agent_id:
             cursor.execute(
@@ -208,7 +221,7 @@ def get_active_agents(
 ) -> List[Dict[str, Any]]:
     """Return all known agents with evaluated online/offline status."""
     now = time.time()
-    with get_connection(db_path) as conn:
+    with db_session(db_path) as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM agents ORDER BY last_seen DESC")
         rows = cursor.fetchall()
@@ -216,22 +229,136 @@ def get_active_agents(
         results = []
         for r in rows:
             last_seen = float(r["last_seen"])
-            diff = now - last_seen
+            diff = max(0.0, now - last_seen)
             status = "ONLINE" if diff <= timeout_seconds else "OFFLINE"
             results.append(
                 {
                     "agent_id": r["agent_id"],
                     "status": status,
+                    "db_status": r["status"],
+                    "last_seen": last_seen,
                     "last_seen_seconds_ago": round(diff, 1),
                 }
             )
         return results
 
 
+def update_agent_status(
+    agent_id: str, status: str, db_path: Optional[str] = None
+) -> None:
+    """Update an agent's persisted status (ONLINE/OFFLINE)."""
+    with db_session(db_path) as conn:
+        conn.execute(
+            "UPDATE agents SET status = ? WHERE agent_id = ?",
+            (status, agent_id),
+        )
+
+
+def get_firing_incident(
+    incident_type: str, agent_id: str, db_path: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """Return currently active FIRING incident for a given type and agent, if any."""
+    with db_session(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT * FROM incidents
+            WHERE incident_type = ? AND agent_id = ? AND status = 'FIRING'
+            ORDER BY started_at DESC LIMIT 1
+            """,
+            (incident_type, agent_id),
+        )
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def create_incident(
+    incident_type: str,
+    agent_id: str,
+    severity: str,
+    message: str,
+    started_at: Optional[float] = None,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create and persist a new FIRING incident."""
+    ts = started_at if started_at is not None else time.time()
+    with db_session(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO incidents (
+                incident_type, agent_id, severity, status, started_at, resolved_at, duration_seconds, message
+            ) VALUES (?, ?, ?, 'FIRING', ?, NULL, NULL, ?)
+            """,
+            (incident_type, agent_id, severity, ts, message),
+        )
+        inc_id = cursor.lastrowid or 0
+        cursor.execute("SELECT * FROM incidents WHERE id = ?", (inc_id,))
+        row = cursor.fetchone()
+        return dict(row)
+
+
+def resolve_incident(
+    incident_id: int,
+    resolved_at: Optional[float] = None,
+    db_path: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Mark an active FIRING incident as RESOLVED and compute duration."""
+    ts = resolved_at if resolved_at is not None else time.time()
+    with db_session(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        duration = round(max(0.0, ts - float(row["started_at"])), 2)
+        cursor.execute(
+            """
+            UPDATE incidents
+            SET status = 'RESOLVED', resolved_at = ?, duration_seconds = ?
+            WHERE id = ?
+            """,
+            (ts, duration, incident_id),
+        )
+        cursor.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,))
+        updated = cursor.fetchone()
+        return dict(updated) if updated else None
+
+
+def get_recent_incidents(
+    limit: int = 20,
+    status_filter: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Retrieve recent incidents ordered newest-first."""
+    with db_session(db_path) as conn:
+        cursor = conn.cursor()
+        if status_filter:
+            cursor.execute(
+                "SELECT * FROM incidents WHERE status = ? ORDER BY started_at DESC LIMIT ?",
+                (status_filter, limit),
+            )
+        else:
+            cursor.execute(
+                "SELECT * FROM incidents ORDER BY started_at DESC LIMIT ?",
+                (limit,),
+            )
+        return [dict(r) for r in cursor.fetchall()]
+
+
+def get_active_incidents_count(db_path: Optional[str] = None) -> int:
+    """Count currently FIRING incidents."""
+    with db_session(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM incidents WHERE status = 'FIRING'")
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
 def check_db_health(db_path: Optional[str] = None) -> bool:
     """Verify SQLite database connectivity and integrity."""
     try:
-        with get_connection(db_path) as conn:
+        with db_session(db_path) as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT 1")
             return cursor.fetchone() is not None

@@ -46,6 +46,7 @@ class HealthStatus(BaseModel):
     version: str = Field(..., example="0.1.0")
     database: str = Field(..., example="connected")
     timestamp: float = Field(..., example=1710002400.0)
+    discord_configured: bool = False
 
 
 class TCPMetrics(BaseModel):
@@ -66,6 +67,7 @@ class HTTPCheck(BaseModel):
     latency_ms: float
     success: bool
     error_message: Optional[str] = None
+    ewma_latency_ms: Optional[float] = None
 
 
 class TelemetryPayload(BaseModel):

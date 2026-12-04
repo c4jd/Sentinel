@@ -49,6 +49,11 @@ venv.bak/
 *.swp
 *.swo
 
+# Node / Frontend build artifacts
+node_modules/
+dist-ssr/
+
 # Sensitive configuration
 config.local.json
+agent/config.json
 .env.local
